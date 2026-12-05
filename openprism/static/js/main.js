@@ -519,7 +519,6 @@ async function finishImport(file, list, warnings = [], hints = []) {
     const hint = hints[i] || {};
     const g = createGraph(t, hint.kind);
     Object.assign(g.style, hint.style || {});      // labels, scales, reference lines chosen by the importer
-    if (hint.style?.title) g.style.title = t.name;
     P().graphs.push(g);
     first ||= t;
   });
