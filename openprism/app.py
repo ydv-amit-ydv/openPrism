@@ -111,8 +111,19 @@ def parse_upload(raw: bytes, filename: str, ttype: str, has_header: bool) -> dic
 def inspect_upload(raw: bytes, filename: str) -> dict:
     """Recognise the layout of a CSV/Excel file and propose table types (runs inside the sandbox)."""
     from .detect import inspect
+    from . import qpcr
     if filename.lower().endswith(".pzfx"):
         return {"pzfx": True, "options": []}
+    try:      # a qPCR run (.eds, or results exported by the instrument software)?
+        run = qpcr.inspect(raw, filename)
+    except qpcr.QpcrError as e:
+        raise AnalysisError(str(e)) from None
+    except Exception:  # noqa: BLE001
+        if filename.lower().endswith(".eds"):
+            raise AnalysisError("This .eds file could not be read.") from None
+        run = None
+    if run:
+        return run
     try:
         return inspect(raw, filename)
     except ValueError as e:
@@ -124,6 +135,14 @@ def inspect_upload(raw: bytes, filename: str) -> dict:
 def build_upload(raw: bytes, filename: str, option: dict) -> dict:
     """Create the data table for the import option the user chose."""
     from .detect import build, read_frame
+    if isinstance(option.get("qpcr"), dict):    # tables (and graph settings) for a qPCR run
+        from . import qpcr
+        try:
+            return qpcr.build_upload(raw, filename, option["qpcr"], Path(filename).stem[:100] or "qPCR")
+        except qpcr.QpcrError as e:
+            raise AnalysisError(str(e)) from None
+        except Exception:  # noqa: BLE001
+            raise AnalysisError("This qPCR run could not be imported with these choices.") from None
     try:
         df = read_frame(raw, filename)
     except Exception:  # noqa: BLE001

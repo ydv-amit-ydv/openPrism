@@ -517,3 +517,13 @@ body.drop-hint::after { content: 'Drop the file to import it'; position: fixed; 
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .announce.warning { background: #3d3214; } :root:not([data-theme="light"]) .announce.urgent { background: #3f1d1c; } }
 :root[data-theme="dark"] .announce.warning { background: #3d3214; }
 :root[data-theme="dark"] .announce.urgent { background: #3f1d1c; }
+
+/* qPCR import */
+.qpcr-imp h4 { margin: 14px 0 6px; font-size: 13px; }
+.qp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; }
+.qp-grid label { display: block; font-size: 12.5px; font-weight: 600; }
+.qp-grid select { display: block; width: 100%; margin-top: 4px; }
+.qp-grid .hint { font-weight: 400; margin: 4px 0 0; }
+.qp-samples { display: flex; flex-wrap: wrap; gap: 6px; }
+.qp-chip { border: 1px solid var(--border); border-radius: 7px; padding: 3px 9px; font-size: 12.5px; cursor: pointer; }
+.qp-chip.off { opacity: .45; cursor: default; }

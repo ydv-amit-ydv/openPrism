@@ -152,7 +152,7 @@ function showWelcome() {
   body.append(h('div', { class: 'results welcome' },
     h('p', { class: 'lead' }, 'Graphs and statistics for scientists — no statistics degree needed. How would you like to start?'),
     h('div', { class: 'start-grid' },
-      big('📂', 'I have a file', 'CSV or Excel — OpenPrism recognises how your data are arranged and suggests the right table. You can also drag the file onto this window.', importDialog, 'primary'),
+      big('📂', 'I have a file', 'CSV, Excel, Prism or a qPCR run (.eds) — OpenPrism recognises how your data are arranged and suggests the right table. You can also drag the file onto this window.', importDialog, 'primary'),
       big('✍️', 'Type or paste data', 'Pick the picture that looks like your data (groups, X–Y, counts, survival…) and type or paste from Excel.', newTableDialog),
       big('🎓', 'Show me how (1-minute tour)', 'A guided tour on a small example: data → analysis → graph → figure.', () => startTour())),
     h('h3', {}, 'Or explore an example'),
@@ -510,15 +510,19 @@ function previewTable(p) {
     rows.map((r) => h('tr', {}, cut(r).map((c) => h('td', {}, c ?? '')))))));
 }
 
-async function finishImport(file, list, warnings = []) {
+async function finishImport(file, list, warnings = [], hints = []) {
   let first = null;
-  for (const raw of list) {
+  list.forEach((raw, i) => {
     const t = normalizeTable({ ...raw, id: uid('t'), excluded: raw.excluded || {}, rev: 1 });
     t.name = uniqueName(P().tables, t.name);
     P().tables.push(t);
-    P().graphs.push(createGraph(t));
+    const hint = hints[i] || {};
+    const g = createGraph(t, hint.kind);
+    Object.assign(g.style, hint.style || {});      // labels, scales, reference lines chosen by the importer
+    if (hint.style?.title) g.style.title = t.name;
+    P().graphs.push(g);
     first ||= t;
-  }
+  });
   commit('Import');
   open('table', first.id);
   const next = recommend(first)[0];
@@ -531,6 +535,7 @@ async function smartImport(f) {
   const ask = new FormData();
   ask.append('file', f); ask.append('inspect', '1');
   const info = await api('/api/import', ask, undefined, 'Read file');
+  if (info.qpcr) { qpcrImport(f, info); return; }
   if (!info.options?.length) {
     modal({ title: `Cannot import “${f.name}” yet`, body: h('div', {}, (info.notices?.length ? info.notices : ['No numbers were found in this file.']).map((n) => h('div', { class: 'warnbox' }, n))),
       buttons: [{ label: 'OK', primary: true }] });
@@ -568,6 +573,58 @@ async function smartImport(f) {
     } }] });
 }
 
+// qPCR run (.eds, or a results table exported by the instrument): choose reference gene, calibrators and tables
+function qpcrImport(f, info) {
+  const sg = info.suggest || {};
+  const opt = { reference: sg.reference || '', calibrators: { ...(sg.calibrators || {}) }, exclude: new Set(sg.exclude || []),
+    undetermined: 'blank', log2: false, tables: new Set(['ct', 'fold', 'curves', 'std']) };
+  const targets = info.targets.map((t) => t.name);
+  const samplesFor = (t) => info.samples.filter((s) => s.targets.includes(t)).map((s) => s.name);
+  const sel = (value, choices, onchange) => h('select', { onchange: (e) => onchange(e.target.value) },
+    choices.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+  const body = h('div', { class: 'qpcr-imp' });
+  const draw = () => {
+    body.innerHTML = '';
+    const run = [info.instrument, info.chemistry, info.date, `${info.wells} wells`, `${info.cycles} cycles`,
+      `${targets.length} target${targets.length > 1 ? 's' : ''}`, `${info.samples.length} samples`].filter(Boolean).join(' · ');
+    body.append(h('p', { class: 'hint' }, `${info.name ? `Run “${info.name}”: ` : ''}${run}.`));
+    if (info.qc?.length) body.append(h('details', { open: info.qc.length <= 4 }, h('summary', {}, `⚠ ${info.qc.length} quality note${info.qc.length > 1 ? 's' : ''}`),
+      info.qc.map((q) => h('div', { class: 'warnbox' }, q))));
+    const refHelp = 'ΔCt = Ct(target) − mean Ct(reference gene) in the same sample. Without one, quantities are only relative to the calibrator.';
+    body.append(h('div', { class: 'qp-grid' },
+      h('label', {}, 'Reference gene (normaliser)', sel(opt.reference, [['', '— none —'], ...targets.map((t) => [t, t])], (v) => { opt.reference = v; draw(); }),
+        h('div', { class: 'hint' }, refHelp)),
+      h('label', {}, 'Undetermined wells', sel(opt.undetermined, [['blank', 'leave out (recommended)'], ['max', `count as Ct ${info.cycles}`]], (v) => { opt.undetermined = v; })),
+      h('label', {}, 'Relative expression as', sel(opt.log2 ? 'log2' : 'fold', [['fold', 'fold change (2^−ΔΔCt)'], ['log2', 'log2 fold change (−ΔΔCt), for statistics']], (v) => { opt.log2 = v === 'log2'; }))));
+    const cal = h('div', { class: 'qp-grid' });
+    for (const t of targets.filter((x) => x !== opt.reference)) {
+      cal.append(h('label', {}, `Calibrator for ${t}`, sel(opt.calibrators[t] || '', [['', '— none —'], ...samplesFor(t).map((s) => [s, s])], (v) => { opt.calibrators[t] = v; })));
+    }
+    body.append(h('h4', {}, 'Calibrator (the sample that is set to 1, e.g. control or 0 h)'), cal);
+    body.append(h('h4', {}, 'Samples in the analysis'), h('div', { class: 'qp-samples' }, info.samples.map((s) => h('label', { class: 'qp-chip', title: `${s.task}; ${s.targets.join(', ')}` },
+      h('input', { type: 'checkbox', checked: !opt.exclude.has(s.name), onchange: (e) => { if (e.target.checked) opt.exclude.delete(s.name); else opt.exclude.add(s.name); } }),
+      ` ${s.name}`, s.control ? h('span', { class: 'tc-sub' }, ' control') : null))),
+      h('div', { class: 'hint' }, 'Unticked samples (controls by default) stay in the Ct table and the amplification plots, but not in ΔCt and relative expression.'));
+    const tb = [['ct', 'Ct values'], ['dct', 'ΔCt', !opt.reference], ['fold', 'Relative expression'], ['curves', 'Amplification curves', !info.curves], ['std', 'Standard curve', !info.standards]];
+    body.append(h('h4', {}, 'Tables (each with its graph)'), h('div', { class: 'qp-samples' }, tb.map(([k, label, off]) => h('label', { class: 'qp-chip' + (off ? ' off' : '') },
+      h('input', { type: 'checkbox', disabled: !!off, checked: !off && opt.tables.has(k), onchange: (e) => { if (e.target.checked) opt.tables.add(k); else opt.tables.delete(k); } }), ` ${label}`))));
+  };
+  draw();
+  modal({ title: `Import qPCR run “${f.name}”`, wide: true, body,
+    buttons: [{ label: 'Cancel' }, { label: 'Import', primary: true, onClick: async () => {
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('option', JSON.stringify({ qpcr: { reference: opt.reference, calibrators: opt.calibrators, exclude: [...opt.exclude],
+        undetermined: opt.undetermined, log2: opt.log2, tables: [...opt.tables] } }));
+      try {
+        const res = await api('/api/import', fd, undefined, 'Import qPCR run');
+        await finishImport(f, res.tables, [], res.graphs || []);
+        if (res.warnings?.length) modal({ title: 'qPCR run: notes', body: h('div', {}, res.warnings.map((w) => h('div', { class: 'warnbox' }, w))), buttons: [{ label: 'OK', primary: true }] });
+        return true;
+      } catch (e) { toast(e.message, 'err'); return false; }
+    } }] });
+}
+
 // drop a CSV / Excel / Prism file anywhere on the window to import it
 document.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); document.body.classList.add('drop-hint'); } });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop-hint'); });
@@ -576,7 +633,7 @@ document.addEventListener('drop', async (e) => {
   const f = e.dataTransfer?.files?.[0];
   if (!f || !state.username) return;
   e.preventDefault();
-  if (!/\.(csv|tsv|txt|xlsx|xls|pzfx)$/i.test(f.name)) { toast('Drop a CSV, Excel or GraphPad Prism (.pzfx) file to import it.', 'err'); return; }
+  if (!/\.(csv|tsv|txt|xlsx|xls|pzfx|eds)$/i.test(f.name)) { toast('Drop a CSV, Excel, GraphPad Prism (.pzfx) or qPCR run (.eds) file to import it.', 'err'); return; }
   try {
     if (/\.pzfx$/i.test(f.name)) {
       const fd = new FormData(); fd.append('file', f); fd.append('type', 'column'); fd.append('header', '1');
@@ -610,7 +667,7 @@ const MENUS = () => [
     ['Shared with me…', () => inboxDialog((id) => openServerProject(id))], ['Shares I sent…', sentDialog], '-',
     ['Download project file (.oprism)', downloadPlain], ['Download encrypted project file…', downloadEncrypted, '', !cryptoAvailable()], '-',
     '-',
-    ['Import CSV / Excel / GraphPad Prism (.pzfx)…', importDialog], ['Export current table as CSV', () => { const t = currentTable(); if (t) exportTableCSV(t); }],
+    ['Import CSV / Excel / GraphPad Prism (.pzfx) / qPCR run (.eds)…', importDialog], ['Export current table as CSV', () => { const t = currentTable(); if (t) exportTableCSV(t); }],
     ['Export all data tables to GraphPad Prism (.pzfx)…', exportPzfx, '', !P().tables.length], '-',
     ['Print', () => window.print(), 'Ctrl+P'],
   ]],
