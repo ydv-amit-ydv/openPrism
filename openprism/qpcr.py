@@ -374,7 +374,13 @@ def qc(run: dict) -> list[str]:
 
 
 def _ref_line(log2: bool) -> dict:
-    return {"refLines": [{"value": 0 if log2 else 1, "axis": "y", "dash": "dash", "label": "calibrator"}]}
+    return {"refLines": [{"value": 0 if log2 else 1, "axis": "y", "dash": "dash", "label": ""}]}
+
+
+def _short(title: str) -> str:
+    """Graph title: the table name without the run name and the details in brackets (they are in the axis title)."""
+    t = title.split(" – ", 1)[-1].split(" (", 1)[0].strip()
+    return (t[:1].upper() + t[1:])[:120]
 
 
 def _mean(v):
@@ -432,7 +438,7 @@ def build(run: dict, name: str, opt: dict) -> tuple[list[dict], list[dict], list
             return
         t = make_table(title[:200], "grouped", [{"name": t, "reps": cols[t]} for t in ts], rows, row_labels=labels)
         tables.append(t)
-        graphs.append({"kind": "grouped-bar", "style": {"title": title[:200], "yTitle": ytitle, "xTitle": "", "showPoints": True,
+        graphs.append({"kind": "grouped-bar", "style": {"title": _short(title), "yTitle": ytitle, "xTitle": "", "showPoints": True,
                                                          "error": "sd", **(hint or {})}})
 
     if "ct" in want:
@@ -499,12 +505,14 @@ def build(run: dict, name: str, opt: dict) -> tuple[list[dict], list[dict], list
                 continue
             n = max(len(w["curve"]) for w in ws)
             cells = [[(w["curve"][i] if i < len(w["curve"]) else None) for w in ws] for i in range(n)]
-            cells = [[None if (v is None or (isinstance(v, float) and math.isnan(v))) else v for v in row] for row in cells]
+            # on a log axis, baseline noise at or below zero would draw spikes to the floor: leave it out
+            cells = [[None if (v is None or (isinstance(v, float) and math.isnan(v)) or v < 1e-3) else v for v in row] for row in cells]
             title = f"{label} – amplification, {t}"
             tables.append(make_table(title[:200], "xy", [{"name": f"{w['sample'] or 'well'} ({w['pos']})", "reps": 1} for w in ws],
                                      cells, x=list(range(1, n + 1)), x_title="Cycle"))
-            graphs.append({"kind": "xy-lineonly", "style": {"title": title[:200], "xTitle": "Cycle", "yTitle": "ΔRn",
-                                                             "yLog": True, "showLegend": len(ws) <= 24, "lineWidth": 1.5}})
+            graphs.append({"kind": "xy-lineonly", "style": {"title": _short(title), "xTitle": "Cycle", "yTitle": "ΔRn",
+                                                             "yLog": True, "yMin": "0.001", "showLegend": len(ws) <= 8,
+                                                             "lineWidth": 1.5}})
     if "std" in want and sm["standards"]:
         for t in targets:
             pts = [(w["qty"], ct_of(w)) for w in wells if w["target"] == t and w["task"] == "Standard" and w["qty"] and w["qty"] > 0]
@@ -520,7 +528,7 @@ def build(run: dict, name: str, opt: dict) -> tuple[list[dict], list[dict], list
             title = f"{label} – standard curve, {t}"
             tables.append(make_table(title[:200], "xy", [{"name": f"Ct {t}", "reps": nrep}], cells,
                                      x=[math.log10(q) for q in qs], x_title="log10 quantity"))
-            graphs.append({"kind": "xy-points", "style": {"title": title[:200], "xTitle": "log10 quantity", "yTitle": "Ct"}})
+            graphs.append({"kind": "xy-points", "style": {"title": _short(title), "xTitle": "log10 quantity", "yTitle": "Ct"}})
             x = np.array([math.log10(q) for q, _ in pts])
             y = np.array([c for _, c in pts])
             if len(set(x)) >= 2:
