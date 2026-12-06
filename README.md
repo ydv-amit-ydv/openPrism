@@ -24,6 +24,12 @@ OpenPrism keeps the best of both: it is a web application, but drag/move/resize 
 in the browser (layout pages, resizable graphs, draggable legends and titles), and
 `python run.py --desktop` opens it in a **native desktop window** via [pywebview](https://pywebview.flowrl.com/).
 
+## Version
+
+The release number is in `openprism/__init__.py` (`__version__`, currently **1.6.1**; see [CHANGELOG.md](CHANGELOG.md)).
+The running server also shows the git commit it was started from, e.g. `OpenPrism 1.6.1 (build b088511)`, in the
+status bar, at `/api/health` and when it starts. Give that line when reporting a problem.
+
 ## Quick start
 
 All you need is **git** and **Python 3.10+**:

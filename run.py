@@ -271,8 +271,8 @@ def main():
         urls += [f"{scheme}://{ip}:{a.port}/" for ip in lan_addresses()]
     print("\n  OpenPrism", end="")
     try:
-        from openprism import __version__
-        print(f" {__version__}")
+        from openprism import __build__, __version__
+        print(f" {__version__}" + (f" (build {__build__})" if __build__ else ""))
     except ImportError:
         print()
     print("  ─────────────────────────────────────────────────────────────")

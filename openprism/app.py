@@ -30,7 +30,7 @@ from pathlib import Path
 from flask import Response, Flask, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import __version__
+from . import __build__, __version__
 from .sandbox import LimitError, last_stats, run_limited
 from .stats import AnalysisError, catalog, run
 from .stats.graphdata import graph_data
@@ -380,7 +380,7 @@ def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool |
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok", "version": __version__, "build": __build__}
 
     @app.get("/api/status")
     def status():
@@ -770,7 +770,7 @@ def create_admin_app(data_dir: str | os.PathLike | None = None, store: Store | N
     @app.get("/api/setup/status")
     def setup_status():
         return {"setup": store.is_setup(), "auth": bool(g.admin), "username": g.admin["username"] if g.admin else None,
-                "version": __version__}
+                "version": __version__, "build": __build__}
 
     @app.post("/api/setup")
     def setup():

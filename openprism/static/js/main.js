@@ -991,7 +991,7 @@ setAuthLostHandler(() => {
     open(null);
   }
   const health = await api('/api/health').catch(() => null);
-  document.getElementById('status-right').textContent = health ? `Server OK · v${health.version}` : 'Server offline';
+  document.getElementById('status-right').textContent = health ? `Server OK · OpenPrism ${health.version}${health.build ? ' (build ' + health.build + ')' : ''}` : 'Server offline';
   on('changed', drawMenus);
   initFullscreen();
   ensureShareKeys().then((n) => { if (n) toast(`${n} project${n > 1 ? 's were' : ' was'} shared with you — open File → Shared with me.`); drawMenus(); }).catch(() => {});

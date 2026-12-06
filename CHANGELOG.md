@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1 — build id
+
+* The git commit of the running code is shown next to the version: status bar (`OpenPrism 1.6.1 (build abc1234)`),
+  `/api/health` (`build`) and the start-up banner, so a report names exactly which code is running.
+
 ## 1.6.0 — portal mode; qPCR import
 
 * **Portal mode** (off unless `OPENPRISM_PORTAL_SECRET` is set): a host application such as Tessera decides who may
