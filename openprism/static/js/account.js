@@ -137,6 +137,7 @@ export async function authScreen({ message = '' } = {}) {
     try { st = await api('/api/status'); } catch (e) { st = { setup: true, registration: true }; }
     if (!st.setup) { await setupPending(); continue; }
     if (!cryptoAvailable()) { insecureNotice(); await new Promise(() => {}); }
+    if (st.portal) { portalCard(st.portal, message); await new Promise(() => {}); }
     loginAnnouncement = st.announcement || null;
     return loginCard(st.registration, message);
   }
@@ -162,6 +163,79 @@ function setupPending() {
 }
 
 let loginAnnouncement = null;
+
+/* ---------- portal mode: OpenPrism opened from a host (Tessera) that manages accounts ---------- */
+const portalUrl = (p) => `${location.protocol}//${location.hostname}${p.port ? ':' + p.port : ''}/go/openprism`;
+
+function portalCard(p, message) {
+  card(brand(), message ? h('div', { class: 'auth-err', role: 'alert' }, message) : null,
+    h('h3', { style: { margin: '4px 0' } }, `Open OpenPrism from ${p.name}`),
+    h('p', { class: 'hint' }, `On this server, OpenPrism is part of ${p.name}: sign in there and open OpenPrism from its apps. Your administrator decides who may use it.`),
+    h('a', { class: 'btn primary', href: portalUrl(p), style: { display: 'block', textAlign: 'center', padding: '9px', textDecoration: 'none' } }, `Go to ${p.name}`));
+}
+
+/** First visit through the portal: no keys yet. The passphrase stays in this browser, like a password elsewhere. */
+function portalSetup(me) {
+  return new Promise((resolve) => {
+    const pw = pwInput('new-password'); const pw2 = pwInput('new-password');
+    const err = h('div', { class: 'auth-err' });
+    const btn = h('button', { class: 'btn primary', type: 'submit', style: { width: '100%', padding: '9px' } }, 'Create my keys');
+    card(brand(), h('h3', { style: { margin: '4px 0' } }, `Welcome, ${me.username}`),
+      h('p', { class: 'hint' }, `Your projects are encrypted in this browser before they are saved. Choose an OpenPrism passphrase: it unlocks them on any computer. It is separate from your ${me.portal.name} password and nobody else, administrators included, can read your projects. You also get a recovery key.`),
+      h('form', { onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = '';
+        if (pw.value.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+        if (pw.value !== pw2.value) { err.textContent = 'The passphrases do not match.'; return; }
+        btn.disabled = true; btn.textContent = 'Creating keys…';
+        try {
+          const salt = randomSaltB64();
+          const { kek, auth } = await deriveAccountKeys(pw.value, salt, ITER);
+          const dataKey = await newDataKey(); const rk = newRecoveryKey();
+          const body = { auth, salt, wrappedKey: await wrapDataKey(dataKey, kek), recoveryKey: await wrapWithRecovery(dataKey, rk) };
+          await showRecoveryKey(me.username, rk, 'If you forget your OpenPrism passphrase, only this recovery key can unlock your projects. Nobody, not even an administrator, can recover them without it.');
+          const out = await api('/api/auth/portal-keys', body);
+          await finishUnlock(me.username, dataKey);
+          document.getElementById('auth-root')?.remove();
+          resolve(out);
+        } catch (ex) { toast(ex.message, 'err'); err.textContent = ex.message; btn.disabled = false; btn.textContent = 'Create my keys'; portalSetupRedraw(); }
+      } }, h('label', {}, 'OpenPrism passphrase', pw), meterFor(pw), h('label', {}, 'Repeat passphrase', pw2), err, btn));
+    const portalSetupRedraw = () => { if (!document.getElementById('auth-root')?.contains(btn)) portalSetup(me).then(resolve); };
+    setTimeout(() => pw.focus(), 30);
+  });
+}
+
+/** Portal mode, passphrase forgotten: unlock with the recovery key and choose a new passphrase (or start over). */
+function portalForgot(me, done) {
+  const rec = h('input', { type: 'text', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', spellcheck: 'false', autocomplete: 'off' });
+  const pw = pwInput('new-password'); const pw2 = pwInput('new-password');
+  const err = h('div', { class: 'auth-err' });
+  card(brand(), h('h3', { style: { margin: '4px 0' } }, 'Forgot your OpenPrism passphrase?'),
+    h('p', { class: 'hint' }, 'Enter your recovery key and choose a new passphrase. Your projects stay as they are.'),
+    h('form', { onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      if (pw.value.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (pw.value !== pw2.value) { err.textContent = 'The passphrases do not match.'; return; }
+      try {
+        let dataKey;
+        try { dataKey = await unwrapWithRecovery(me.keys.recoveryKey, rec.value.trim()); } catch (_) { throw new Error('That recovery key does not unlock your projects.'); }
+        const salt = randomSaltB64();
+        const { kek, auth } = await deriveAccountKeys(pw.value, salt, ITER);
+        await api('/api/auth/portal-keys', { auth, salt, wrappedKey: await wrapDataKey(dataKey, kek) });
+        await finishUnlock(me.username, dataKey);
+        document.getElementById('auth-root')?.remove();
+        toast('New passphrase set');
+        done(me);
+      } catch (ex) { err.textContent = ex.message; }
+    } }, h('label', {}, 'Recovery key', rec), h('label', {}, 'New passphrase', pw), meterFor(pw), h('label', {}, 'Repeat new passphrase', pw2), err,
+    h('button', { class: 'btn primary', type: 'submit', style: { width: '100%', padding: '9px' } }, 'Unlock and set passphrase')),
+    h('a', { href: '#', class: 'forgot', onclick: async (e) => {
+      e.preventDefault();
+      if (!confirm('Start over with NEW keys? Projects saved so far can then never be opened again. Download anything you can still open elsewhere first.')) return;
+      document.getElementById('auth-root')?.remove();
+      done(await portalSetup(me));
+    } }, 'I have lost the recovery key too: start over'));
+  setTimeout(() => rec.focus(), 30);
+}
 
 function loginCard(registration, message) {
   return new Promise((resolve) => {
@@ -215,13 +289,17 @@ function loginCard(registration, message) {
 
 /** Session cookie still valid but the data key is not in this browser (other device, cleared storage). */
 export async function unlockScreen(me) {
+  state.portal = me.portal || null;
+  if (me.portal && me.keys.keyState === 'none') return portalSetup(me);
   const stored = await loadDataKey(me.username);
   if (stored) { state.dataKey = stored; return me; }
+  const word = me.portal ? 'OpenPrism passphrase' : 'password';
   return new Promise((resolve) => {
     const pw = pwInput();
     const err = h('div', { class: 'auth-err' });
     card(brand(), h('h3', { style: { margin: '4px 0' } }, `Unlock — ${me.username}`),
-      h('p', { class: 'hint' }, 'Enter your password to unlock your encrypted projects in this browser.'),
+      h('p', { class: 'hint' }, `Enter your ${word} to unlock your encrypted projects in this browser.`),
+      me.portal ? h('p', { class: 'hint' }, `If you used OpenPrism before it was part of ${me.portal.name}, this is your old OpenPrism password.`) : null,
       h('form', { onsubmit: async (e) => {
         e.preventDefault();
         try {
@@ -229,8 +307,9 @@ export async function unlockScreen(me) {
           await finishUnlock(me.username, await unwrapDataKey(me.keys.wrappedKey, kek, true));
           document.getElementById('auth-root')?.remove();
           resolve(me);
-        } catch (ex) { err.textContent = 'Wrong password.'; }
-      } }, h('label', {}, 'Password', pw), err, h('button', { class: 'btn primary', type: 'submit', style: { width: '100%', padding: '9px' } }, 'Unlock')),
+        } catch (ex) { err.textContent = me.portal ? 'Wrong passphrase.' : 'Wrong password.'; }
+      } }, h('label', {}, me.portal ? 'OpenPrism passphrase' : 'Password', pw), err, h('button', { class: 'btn primary', type: 'submit', style: { width: '100%', padding: '9px' } }, 'Unlock')),
+      me.portal ? h('a', { href: '#', class: 'forgot', onclick: (e) => { e.preventDefault(); portalForgot(me, resolve); } }, 'Forgot your passphrase?') : null,
       h('a', { href: '#', class: 'forgot', onclick: (e) => { e.preventDefault(); signOut(); } }, 'Sign out instead'));
     setTimeout(() => pw.focus(), 30);
   });
@@ -264,6 +343,7 @@ export async function signOut(all = false) {
 async function currentKeys() { return (await api('/api/auth/me')).keys; }
 
 export function accountDialog({ onBeforeSignOut } = {}) {
+  const P = !!state.portal; const W = P ? 'passphrase' : 'password'; const Wc = P ? 'Passphrase' : 'Password';
   const oldPw = pwInput(); const newPw = pwInput('new-password'); const newPw2 = pwInput('new-password');
   const msg = h('div', { class: 'auth-err' });
   const recPw = pwInput();
@@ -282,10 +362,10 @@ export function accountDialog({ onBeforeSignOut } = {}) {
         h('button', { class: 'btn', onclick: () => { document.querySelector('.modal-bg .modal-head .x')?.click(); import('./tour.js').then((m) => m.startTour()); } }, '🎓 Replay the guided tour')),
       state.myFingerprint ? sec('Sharing key', h('p', { class: 'hint' }, 'Colleagues who share projects with you see this fingerprint. Read it to them when they ask, so they can check that their copy is encrypted for you and nobody else.'),
         h('code', { class: 'fp' }, state.myFingerprint)) : null,
-      sec('Change password',
-        h('div', { class: 'field' }, h('label', {}, 'Current password'), oldPw),
-        h('div', { class: 'field' }, h('label', {}, 'New password'), newPw), meterFor(newPw),
-        h('div', { class: 'field' }, h('label', {}, 'Repeat new password'), newPw2), msg,
+      sec(`Change ${W}`,
+        h('div', { class: 'field' }, h('label', {}, `Current ${W}`), oldPw),
+        h('div', { class: 'field' }, h('label', {}, `New ${W}`), newPw), meterFor(newPw),
+        h('div', { class: 'field' }, h('label', {}, `Repeat new ${W}`), newPw2), msg,
         h('button', { class: 'btn primary', onclick: async () => {
           msg.textContent = '';
           if (newPw.value.length < 8) { msg.textContent = 'Use at least 8 characters.'; return; }
@@ -299,12 +379,12 @@ export function accountDialog({ onBeforeSignOut } = {}) {
             const nw = await deriveAccountKeys(newPw.value, salt, ITER);
             await api('/api/auth/password', { oldAuth: old.auth, newAuth: nw.auth, salt, wrappedKey: await wrapDataKey(dataKey, nw.kek) });
             oldPw.value = newPw.value = newPw2.value = '';
-            toast('Password changed. You were signed out on all other devices.');
+            toast(`${Wc} changed. You were signed out on all other devices.`);
           } catch (e) { msg.textContent = e.message; }
-        } }, 'Change password')),
+        } }, `Change ${W}`)),
       sec('Recovery key',
         h('p', { class: 'hint' }, 'Lost your recovery key? Create a new one (the old one stops working).'),
-        h('div', { class: 'field' }, h('label', {}, 'Password'), recPw),
+        h('div', { class: 'field' }, h('label', {}, Wc), recPw),
         h('button', { class: 'btn', onclick: async () => {
           try {
             const keys = await currentKeys();
@@ -320,13 +400,13 @@ export function accountDialog({ onBeforeSignOut } = {}) {
             toast('New recovery key saved');
           } catch (e) { document.getElementById('auth-root')?.remove(); toast(e.message, 'err'); }
         } }, 'Create new recovery key')),
-      sec('Sessions',
+      sec('Sessions', P ? h('p', { class: 'hint' }, `Your account comes from ${state.portal.name}; there you sign in and an administrator decides who may use OpenPrism.`) : null,
         h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
           h('button', { class: 'btn', onclick: async () => { await onBeforeSignOut?.(); signOut(false); } }, 'Sign out'),
           h('button', { class: 'btn', onclick: async () => { await onBeforeSignOut?.(); signOut(true); } }, 'Sign out on all devices'))),
       sec('Delete account',
         h('p', { class: 'hint' }, 'Permanently deletes your account and all projects stored on the server. Download anything you want to keep first.'),
-        h('div', { class: 'field' }, h('label', {}, 'Password'), delPw),
+        h('div', { class: 'field' }, h('label', {}, Wc), delPw),
         h('button', { class: 'btn danger', onclick: async () => {
           try {
             const keys = await currentKeys();

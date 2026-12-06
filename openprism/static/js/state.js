@@ -35,6 +35,7 @@ export function newProject(name = 'Untitled project') {
 }
 
 export const state = {
+  portal: null,          // portal mode: { name, port } of the host (Tessera) that manages accounts
   project: newProject(),
   current: null, // {kind: 'table'|'analysis'|'graph'|'layout'|'notes', id}
   dirty: false,

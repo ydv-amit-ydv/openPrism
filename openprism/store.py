@@ -925,6 +925,59 @@ class Store:
                 raise StoreError("This user ID is already taken.", 409) from None
         return cur.lastrowid
 
+    # ------------------------------------------------------- portal mode (see portal.py)
+    def portal_enter(self, username):
+        """The id of the account for a user the portal let in: made now if new (no keys yet: the browser creates
+        them), enabled if it was disabled. A name taken by an administrator is refused."""
+        self.validate_username(username)
+        now = time.time()
+        with self.conn() as c:
+            if c.execute("SELECT 1 FROM admins WHERE username=?", (username,)).fetchone():
+                raise StoreError("This user ID belongs to an OpenPrism administrator.", 409)
+            row = c.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+            if row:
+                c.execute("UPDATE users SET disabled=0, last_login=? WHERE id=?", (now, row["id"]))
+                return row["id"]
+            # unusable password hash: in portal mode nobody signs in with a password
+            cur = c.execute(
+                "INSERT INTO users(username, pw_hash, kdf_salt, kdf_iter, key_state, created, pw_changed, last_login, limits) "
+                "VALUES(?,?,?,?,'none',?,?,?,?)",
+                (username, generate_password_hash(secrets.token_urlsafe(32), method="scrypt"), b64(secrets.token_bytes(16)),
+                 KDF_ITER, now, now, now, json.dumps(self.default_limits())))
+            return cur.lastrowid
+
+    def portal_set_keys(self, user_id, auth, salt, wrapped_key, recovery_key=None):
+        """Portal mode: the user is already vouched for by the portal, so the passphrase needs no old secret.
+        First time (no keys) or starting over: a recovery key must come too. Otherwise (passphrase forgotten,
+        data key unlocked with the recovery key in the browser) the recovery key is kept as it is."""
+        self._check_auth_key(auth)
+        if not _valid_b64(salt, 16, 64) or not _valid_wrap(wrapped_key) or (recovery_key is not None and not _valid_wrap(recovery_key)):
+            raise StoreError("Invalid encryption keys.")
+        with self.conn() as c:
+            row = c.execute("SELECT key_state FROM users WHERE id=?", (user_id,)).fetchone()
+            if not row:
+                raise StoreError("Unknown user.", 404)
+            if recovery_key is None and row["key_state"] == "none":
+                raise StoreError("A recovery key is needed the first time.")
+            sets = "pw_hash=?, kdf_salt=?, kdf_iter=?, wrapped_key=?, key_state='ok', must_change=0, pw_changed=?"
+            args = [generate_password_hash(auth, method="scrypt"), salt, KDF_ITER, wrapped_key, time.time()]
+            if recovery_key is not None:
+                sets += ", recovery_key=?"
+                args.append(recovery_key)
+            c.execute(f"UPDATE users SET {sets} WHERE id=?", (*args, user_id))
+
+    def portal_sync(self, allowed):
+        """Disable and sign out every user the portal no longer lets in. Returns how many were disabled."""
+        keep = {str(u).lower() for u in allowed}
+        n = 0
+        with self.conn() as c:
+            for r in c.execute("SELECT id, username FROM users WHERE disabled=0").fetchall():
+                if r["username"].lower() not in keep:
+                    c.execute("UPDATE users SET disabled=1 WHERE id=?", (r["id"],))
+                    c.execute("DELETE FROM sessions WHERE user_id=?", (r["id"],))
+                    n += 1
+        return n
+
     def admin_set_otp(self, user_id, otp):
         """Replace the user's password with a one-time password. This restores sign-in only:
         the data key stays wrapped with the old password; the user needs the recovery key."""

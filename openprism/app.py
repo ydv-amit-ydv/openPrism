@@ -35,6 +35,7 @@ from .sandbox import LimitError, last_stats, run_limited
 from .stats import AnalysisError, catalog, run
 from .stats.graphdata import graph_data
 from .stats.multivariate import power
+from .portal import BLOCKED as PORTAL_BLOCKED, Portal
 from .store import Store, StoreError
 from .tables import make_table, parse_table
 
@@ -286,12 +287,14 @@ class _FiniteJSON(DefaultJSONProvider):
 
 
 def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool | None = None,
-               trust_proxy: bool | None = None, store: Store | None = None) -> Flask:
+               trust_proxy: bool | None = None, store: Store | None = None, portal: Portal | None = None) -> Flask:
     app = Flask(__name__, static_folder=str(HERE / "static"), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024
     app.json = _FiniteJSON(app)
     store = store or Store(_data_dir(data_dir) / "openprism.db")
     app.config["STORE"] = store
+    portal = portal or Portal.from_env()           # portal mode: a host (Tessera) decides who may use OpenPrism
+    app.config["PORTAL"] = portal
     app.config["SECURE_COOKIES"] = _env_flag("OPENPRISM_SECURE_COOKIES", False) if secure_cookies is None else secure_cookies
     if _env_flag("OPENPRISM_TRUST_PROXY", False) if trust_proxy is None else trust_proxy:
         from werkzeug.middleware.proxy_fix import ProxyFix
@@ -301,7 +304,7 @@ def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool |
         preload()  # once per process: forked calculation workers then start with everything imported
     csrf_check = _common(app, "X-OpenPrism")
     gate = UserGate()
-    PUBLIC = {"/api/health", "/api/status"}
+    PUBLIC = {"/api/health", "/api/status", "/api/portal/sync"}
     PW_CHANGE_ALLOWED = {"/api/auth/me", "/api/auth/password", "/api/auth/logout", "/api/auth/logout-all",
                          "/api/health", "/api/status"}
 
@@ -312,7 +315,10 @@ def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool |
         blocked = csrf_check()
         if blocked:
             return blocked
-        if request.path.startswith("/api/") and request.path not in PUBLIC and not store.is_setup():
+        if portal and request.path in PORTAL_BLOCKED:
+            return jsonify({"error": f"OpenPrism here is opened from {portal.name}: accounts and sign-in are managed "
+                                     f"there.", "portal": portal.public()}), 403
+        if request.path.startswith("/api/") and request.path not in PUBLIC and not portal and not store.is_setup():
             return jsonify({"error": "This server has not been set up yet. The administrator must complete the setup "
                                      "on the server's administration console.", "setup": False}), 503
         g.user_id, g.token_hash = store.session_user(request.cookies.get(COOKIE))
@@ -351,7 +357,7 @@ def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool |
 
     def user_payload(u):
         return {"auth": True, "username": u["username"], "created": u["created"], "mustChange": u["must_change"],
-                "limits": u["limits"], "keys": store.key_material(u)}
+                "limits": u["limits"], "keys": store.key_material(u), "portal": portal.public() if portal else None}
 
     def check_table(t):
         if not isinstance(t, dict):
@@ -378,8 +384,47 @@ def create_app(data_dir: str | os.PathLike | None = None, secure_cookies: bool |
 
     @app.get("/api/status")
     def status():
-        return {"setup": store.is_setup(), "registration": store.registration_open(), "version": __version__,
-                "announcement": store.announcement()}
+        return {"setup": bool(portal) or store.is_setup(), "registration": not portal and store.registration_open(),
+                "version": __version__, "announcement": store.announcement(), "portal": portal.public() if portal else None}
+
+    # ------------------------------------------------------------- portal mode (portal.py)
+    @app.get("/portal/enter")
+    def portal_enter():
+        if not portal:
+            return jsonify({"error": "Not found."}), 404
+        user = portal.read_ticket(request.args.get("t", ""))
+        if not user:
+            return Response(f"This link has expired or was already used. Open OpenPrism again from {portal.name}.",
+                            403, mimetype="text/plain")
+        try:
+            uid = store.portal_enter(user)
+        except StoreError as e:
+            return Response(str(e), e.status, mimetype="text/plain")
+        old = request.cookies.get(COOKIE)
+        if old:                                     # never carry on another user's session in this browser
+            _, th = store.session_user(old)
+            if th:
+                store.end_session(th)
+        resp = Response(status=303, headers={"Location": "/"})
+        return set_cookie(resp, store.new_session(uid))
+
+    @app.post("/api/portal/sync")
+    def portal_sync():
+        if not portal:
+            return jsonify({"error": "Not found."}), 404
+        users = portal.read_sync(request.get_data(cache=True), request.headers.get("X-Portal-Signature", ""))
+        if users is None:
+            return jsonify({"error": "Refused."}), 403
+        return {"ok": True, "disabled": store.portal_sync(users)}
+
+    @app.post("/api/auth/portal-keys")
+    @login_required
+    def portal_keys():
+        if not portal:
+            return jsonify({"error": "Not found."}), 404
+        d = body_json()
+        store.portal_set_keys(g.user_id, d.get("auth"), d.get("salt"), d.get("wrappedKey"), d.get("recoveryKey"))
+        return user_payload(store.get_user(g.user_id))
 
     # ------------------------------------------------------------- auth
     @app.get("/api/auth/kdf")

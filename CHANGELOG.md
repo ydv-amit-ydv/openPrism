@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0 — portal mode; qPCR import
+
+* **Portal mode** (off unless `OPENPRISM_PORTAL_SECRET` is set): a host application such as Tessera decides who may
+  use OpenPrism. Self-registration, password sign-in and reset requests are switched off. Users come in with a
+  signed, one-minute, single-use ticket from the host, which also keeps the list of allowed users in sync (anyone
+  removed is disabled and signed out). Projects stay end-to-end encrypted: users choose an OpenPrism passphrase and
+  get a recovery key on their first visit. Standalone use is unchanged. See README → Portal mode.
+* qPCR runs: import `.eds` files and instrument results exports, with short graph titles and clean log
+  amplification curves.
+
 ## 1.5.0 — own repository, server data folder of your choice
 
 * OpenPrism now lives in its own repository: `git clone https://github.com/ydv-amit-ydv/openprism.git`.

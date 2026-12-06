@@ -255,6 +255,24 @@ color or grayscale; transparent background; **export every graph to one ZIP**; o
   access logs without bodies, OS-enforced RAM/CPU limits per calculation (forked sandbox), size/quota/rate
   limits. Details in [SECURITY.md](SECURITY.md).
 
+### Portal mode: opened from a host such as Tessera
+OpenPrism works on its own as described above. A host application (for example
+[Tessera](https://github.com/ydv-amit-ydv/claude_projects)) can also start it in **portal mode** by giving it a shared
+secret: `OPENPRISM_PORTAL_SECRET` (32+ characters), with `OPENPRISM_PORTAL_NAME` (shown to users) and
+`OPENPRISM_PORTAL_PORT` (the host's port on the same computer). Then:
+* **No OpenPrism accounts of its own**: self-registration, password sign-in and reset requests are switched off. The
+  host's administrator decides who may use OpenPrism; users open it from the host.
+* The host sends each user in with a signed ticket that is valid for a minute and works once
+  (`GET /portal/enter?t=…`, HMAC-SHA-256). The account is made on first use; an existing account with the same user
+  ID is used as it is.
+* The host lists who may use OpenPrism (`POST /api/portal/sync`, signed, with a timestamp) when OpenPrism starts and
+  whenever access changes. Everyone else is disabled and signed out at once.
+* **Projects stay end-to-end encrypted.** On their first visit users choose an OpenPrism passphrase (separate from
+  the host's password) and receive a recovery key. Someone who used OpenPrism before unlocks with their old password.
+  A forgotten passphrase is replaced with the recovery key.
+* The administration console still sets limits and announcements. Without the secret nothing changes. Details in
+  `openprism/portal.py`.
+
 ### Graph customization
 **Axis breaks** (Y), **second (right) Y axis**, arrows on text labels, **number-at-risk tables** under
 Kaplan-Meier curves, nested scatter plots by subject.
